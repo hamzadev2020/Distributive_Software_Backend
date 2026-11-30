@@ -90,4 +90,38 @@ router.get('/:id/pdf', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROLES.ADMIN, 
   }
 });
 
+// Edit invoice (due date / notes)
+router.put('/:id', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROLES.ADMIN, ROLES.ACCOUNTANT), async (req, res, next) => {
+  try {
+    const invoice = await Invoice.findById(req.params.id);
+    if (!invoice) return res.status(404).json({ success: false, error: { message: 'Invoice not found' } });
+    const { dueDate, notes } = req.body;
+    if (dueDate) invoice.dueDate = new Date(dueDate);
+    if (notes !== undefined) invoice.notes = notes;
+    await invoice.save();
+    res.json({ success: true, data: invoice });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Delete invoice
+router.delete('/:id', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROLES.ADMIN), async (req, res, next) => {
+  try {
+    const invoice = await Invoice.findById(req.params.id);
+    if (!invoice) return res.status(404).json({ success: false, error: { message: 'Invoice not found' } });
+
+    // Clean up any ledger entry or allocations
+    const { LedgerEntry } = await import('../models/LedgerEntry.js');
+    const { PaymentAllocation } = await import('../models/PaymentAllocation.js');
+    await LedgerEntry.deleteMany({ sourceDocumentId: invoice._id });
+    await PaymentAllocation.deleteMany({ invoiceId: invoice._id });
+
+    await Invoice.findByIdAndDelete(req.params.id);
+    res.json({ success: true, message: 'Invoice deleted successfully' });
+  } catch (err) {
+    next(err);
+  }
+});
+
 export default router;

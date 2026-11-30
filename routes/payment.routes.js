@@ -68,4 +68,29 @@ router.post('/:id/bounce-cheque', requireAuth, requireRole(ROLES.SUPER_ADMIN, RO
   }
 });
 
+// Edit payment
+router.put('/:id', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROLES.ADMIN, ROLES.ACCOUNTANT), async (req, res, next) => {
+  try {
+    const { method, referenceNumber, amountPaisa } = req.body;
+    const payment = await PaymentService.updatePayment(req.params.id, {
+      method,
+      referenceNumber,
+      amountPaisa: amountPaisa ? Math.round(Number(amountPaisa)) : undefined
+    });
+    res.json({ success: true, data: payment });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Delete payment (reverses allocations and restores balances)
+router.delete('/:id', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROLES.ADMIN, ROLES.ACCOUNTANT), async (req, res, next) => {
+  try {
+    await PaymentService.deletePayment(req.params.id);
+    res.json({ success: true, message: 'Payment deleted and allocations restored successfully' });
+  } catch (err) {
+    next(err);
+  }
+});
+
 export default router;

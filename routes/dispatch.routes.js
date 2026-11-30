@@ -67,4 +67,24 @@ router.post('/confirm-delivery', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROL
   }
 });
 
+// Edit challan
+router.put('/challans/:id', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROLES.ADMIN, ROLES.WAREHOUSE_STAFF), async (req, res, next) => {
+  try {
+    const challan = await DispatchService.updateChallan(req.params.id, req.body);
+    res.json({ success: true, data: challan });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Delete challan (reverts stock & order)
+router.delete('/challans/:id', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROLES.ADMIN, ROLES.WAREHOUSE_STAFF), async (req, res, next) => {
+  try {
+    await DispatchService.deleteChallan(req.params.id);
+    res.json({ success: true, message: 'Challan deleted and stock/order restored successfully' });
+  } catch (err) {
+    next(err);
+  }
+});
+
 export default router;

@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { Payment } from '../models/Payment.js';
 import { PaymentAllocation } from '../models/PaymentAllocation.js';
 import { Invoice } from '../models/Invoice.js';
+import { LedgerEntry } from '../models/LedgerEntry.js';
 import { LedgerService } from './ledger.service.js';
 import { CounterService } from './counter.service.js';
 import { PAYMENT_METHODS, CHEQUE_STATUS, PAYMENT_STATUS, DOCUMENT_STATUS, LEDGER_ENTRY_TYPES, SOURCE_DOC_TYPES } from '../config/constants.js';
@@ -198,6 +199,53 @@ export class PaymentService {
     payment.chequeDetails.bounceReason = reason;
     await payment.save({ session });
 
+    return payment;
+  }
+
+  /**
+   * Delete Payment (Rolls back invoice allocations & ledger)
+   */
+  static async deletePayment(paymentId, { session = null } = {}) {
+    const payment = await Payment.findById(paymentId).session(session);
+    if (!payment) throw new NotFoundError('Payment', paymentId);
+
+    // Rollback any allocations
+    const allocations = await PaymentAllocation.find({ paymentId }).session(session);
+    for (const alloc of allocations) {
+      const invoice = await Invoice.findById(alloc.invoiceId).session(session);
+      if (invoice) {
+        invoice.paidPaisa = Math.max(0, invoice.paidPaisa - alloc.amountPaisa);
+        invoice.outstandingPaisa = Math.min(invoice.grandTotalPaisa, invoice.outstandingPaisa + alloc.amountPaisa);
+        invoice.paymentStatus = invoice.outstandingPaisa === invoice.grandTotalPaisa ? PAYMENT_STATUS.UNPAID : PAYMENT_STATUS.PARTIALLY_PAID;
+        await invoice.save({ session });
+      }
+    }
+    await PaymentAllocation.deleteMany({ paymentId }).session(session);
+
+    // Remove ledger entry if exists
+    await LedgerEntry.deleteMany({ sourceDocumentId: payment._id }).session(session);
+
+    await Payment.findByIdAndDelete(paymentId).session(session);
+    return { success: true };
+  }
+
+  /**
+   * Update Payment details
+   */
+  static async updatePayment(paymentId, { method, referenceNumber, amountPaisa }, { session = null } = {}) {
+    const payment = await Payment.findById(paymentId).session(session);
+    if (!payment) throw new NotFoundError('Payment', paymentId);
+
+    if (method) payment.method = method;
+    if (referenceNumber !== undefined) payment.referenceNumber = referenceNumber;
+    
+    if (amountPaisa !== undefined && Number.isInteger(amountPaisa) && amountPaisa > 0) {
+      const diff = amountPaisa - payment.amountPaisa;
+      payment.amountPaisa = amountPaisa;
+      payment.unallocatedPaisa = Math.max(0, (payment.unallocatedPaisa || 0) + diff);
+    }
+
+    await payment.save({ session });
     return payment;
   }
 }

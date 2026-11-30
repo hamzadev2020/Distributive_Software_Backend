@@ -224,4 +224,65 @@ export class DispatchService {
 
     return { challan, order };
   }
+
+  /**
+   * Delete / Cancel Delivery Challan
+   * Restores stock from inTransit back to warehouse onHand, reverts order status, removes draft invoice if unissued
+   */
+  static async deleteChallan(challanId, { session = null } = {}) {
+    const challan = await DeliveryChallan.findById(challanId).session(session);
+    if (!challan) throw new NotFoundError('DeliveryChallan', challanId);
+
+    // If challan was DISPATCHED (not yet delivered), return stock from inTransit back to onHand
+    if (challan.status === 'DISPATCHED') {
+      for (const item of challan.items) {
+        const remainingInTransit = (item.dispatchedQty || 0) - (item.deliveredQty || 0);
+        if (remainingInTransit > 0) {
+          await StockService.receiveStock({
+            productId: item.productId,
+            warehouseId: challan.warehouseId,
+            batchId: item.batchId,
+            quantity: remainingInTransit,
+            reason: `Challan ${challan.challanNumber} cancellation return`,
+            session
+          });
+        }
+      }
+    }
+
+    // Revert distribution order status if linked
+    if (challan.distributionOrderId) {
+      const order = await DistributionOrder.findById(challan.distributionOrderId).session(session);
+      if (order) {
+        for (const item of order.items) {
+          item.dispatchedQty = 0;
+          item.deliveredQty = 0;
+        }
+        order.status = ORDER_STATUS.ALLOCATED;
+        await order.save({ session });
+      }
+    }
+
+    // Delete associated draft invoice if not yet issued
+    await Invoice.deleteMany({ deliveryChallanId: challan._id, documentStatus: 'DRAFT' }).session(session);
+
+    await DeliveryChallan.findByIdAndDelete(challanId).session(session);
+    return { success: true };
+  }
+
+  /**
+   * Update Delivery Challan info (transporter, vehicle, driver)
+   */
+  static async updateChallan(challanId, updates, { session = null } = {}) {
+    const challan = await DeliveryChallan.findById(challanId).session(session);
+    if (!challan) throw new NotFoundError('DeliveryChallan', challanId);
+
+    if (updates.transporterName !== undefined) challan.transporterName = updates.transporterName;
+    if (updates.vehicleNumber !== undefined) challan.vehicleNumber = updates.vehicleNumber;
+    if (updates.driverName !== undefined) challan.driverName = updates.driverName;
+    if (updates.driverPhone !== undefined) challan.driverPhone = updates.driverPhone;
+
+    await challan.save({ session });
+    return challan;
+  }
 }

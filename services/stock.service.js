@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { StockBalance } from '../models/StockBalance.js';
 import { StockMovement } from '../models/StockMovement.js';
 import { Product } from '../models/Product.js';
+import { Warehouse } from '../models/Warehouse.js';
 import { Batch } from '../models/Batch.js';
 import { STOCK_MOVEMENT_TYPES, SOURCE_DOC_TYPES } from '../config/constants.js';
 import { InsufficientStockError, NotFoundError, ValidationError } from '../utils/errors.js';
@@ -151,7 +152,11 @@ export class StockService {
         batchId: batchId || null
       }).session(session);
       const available = current ? (current.onHand - current.reserved) : 0;
-      throw new InsufficientStockError(productId, warehouseId, quantity, available);
+      const prod = await Product.findById(productId).session(session);
+      const wh = await Warehouse.findById(warehouseId).session(session);
+      const prodLabel = prod ? `"${prod.name}"` : productId;
+      const whLabel = wh ? `"${wh.name}"` : warehouseId;
+      throw new InsufficientStockError(prodLabel, whLabel, quantity, available);
     }
 
     // Append-only movement log
@@ -624,9 +629,13 @@ export class StockService {
     }
 
     if (remainingNeeded > 0) {
+      const prod = await Product.findById(productId).session(session);
+      const wh = await Warehouse.findById(warehouseId).session(session);
+      const prodLabel = prod ? `"${prod.name}"` : productId;
+      const whLabel = wh ? `"${wh.name}"` : warehouseId;
       throw new InsufficientStockError(
-        productId,
-        warehouseId,
+        prodLabel,
+        whLabel,
         requiredQuantity,
         requiredQuantity - remainingNeeded
       );

@@ -96,4 +96,47 @@ router.get('/reconcile', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROLES.ADMIN
   }
 });
 
+// Edit stock balance
+router.put('/balances/:id', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROLES.ADMIN, ROLES.WAREHOUSE_STAFF), async (req, res, next) => {
+  try {
+    const balance = await StockBalance.findById(req.params.id);
+    if (!balance) return res.status(404).json({ success: false, error: { message: 'Stock balance not found' } });
+    
+    const { onHand, batchNumber, expiryDate } = req.body;
+    if (onHand !== undefined) {
+      balance.onHand = Math.max(0, Number(onHand));
+      balance.available = Math.max(0, balance.onHand - (balance.reserved || 0));
+    }
+    await balance.save();
+
+    if (balance.batchId && (batchNumber || expiryDate)) {
+      const batch = await Batch.findById(balance.batchId);
+      if (batch) {
+        if (batchNumber) batch.batchNumber = String(batchNumber).trim().toUpperCase();
+        if (expiryDate) batch.expiryDate = new Date(expiryDate);
+        await batch.save();
+      }
+    }
+
+    res.json({ success: true, data: balance });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Delete stock balance
+router.delete('/balances/:id', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROLES.ADMIN, ROLES.WAREHOUSE_STAFF), async (req, res, next) => {
+  try {
+    const balance = await StockBalance.findById(req.params.id);
+    if (!balance) return res.status(404).json({ success: false, error: { message: 'Stock balance not found' } });
+    if (balance.reserved > 0) {
+      return res.status(400).json({ success: false, error: { message: 'Cannot delete stock balance with active reservations' } });
+    }
+    await StockBalance.findByIdAndDelete(req.params.id);
+    res.json({ success: true, message: 'Stock balance deleted successfully' });
+  } catch (err) {
+    next(err);
+  }
+});
+
 export default router;

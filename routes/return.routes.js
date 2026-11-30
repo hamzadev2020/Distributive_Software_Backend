@@ -68,4 +68,30 @@ router.post('/:id/process', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROLES.AD
   }
 });
 
+// Edit return
+router.put('/:id', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROLES.ADMIN, ROLES.WAREHOUSE_STAFF), async (req, res, next) => {
+  try {
+    const ret = await Return.findById(req.params.id);
+    if (!ret) return res.status(404).json({ success: false, error: { message: 'Return not found' } });
+    if (req.body.notes !== undefined) ret.notes = req.body.notes;
+    if (req.body.reason !== undefined) ret.reason = req.body.reason;
+    await ret.save();
+    res.json({ success: true, data: ret });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Delete return
+router.delete('/:id', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROLES.ADMIN), async (req, res, next) => {
+  try {
+    const ret = await Return.findById(req.params.id);
+    if (!ret) return res.status(404).json({ success: false, error: { message: 'Return not found' } });
+    await Return.findByIdAndDelete(req.params.id);
+    res.json({ success: true, message: 'Return deleted successfully' });
+  } catch (err) {
+    next(err);
+  }
+});
+
 export default router;
