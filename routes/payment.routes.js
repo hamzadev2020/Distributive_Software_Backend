@@ -24,9 +24,27 @@ router.get('/', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROLES.ADMIN, ROLES.A
 
     const total = await Payment.countDocuments(filter);
 
+    const { Invoice } = await import('../models/Invoice.js');
+    const paymentsWithCustomerBalance = await Promise.all(
+      payments.map(async (pay) => {
+        const pObj = pay.toObject();
+        if (pay.vendorId) {
+          const vId = pay.vendorId._id || pay.vendorId;
+          const invs = await Invoice.find({ vendorId: vId, documentStatus: 'ISSUED' });
+          const outstandingPaisa = invs.reduce((sum, inv) => sum + (inv.outstandingPaisa || 0), 0);
+          pObj.customerOutstandingPaisa = outstandingPaisa;
+          pObj.isFullySettled = outstandingPaisa === 0;
+        } else {
+          pObj.customerOutstandingPaisa = 0;
+          pObj.isFullySettled = true;
+        }
+        return pObj;
+      })
+    );
+
     res.json({
       success: true,
-      data: payments,
+      data: paymentsWithCustomerBalance,
       pagination: { total, page: Number(page), limit: Number(limit) }
     });
   } catch (err) {

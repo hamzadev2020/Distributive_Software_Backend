@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import mongoose from 'mongoose';
 import dotenv from 'dotenv';
 import { StockService } from '../services/stock.service.js';
@@ -22,7 +22,7 @@ describe('Phase 2: Stock Core & Concurrency Tests', () => {
     await mongoose.connect(process.env.MongoUri);
   });
 
-  afterAll(async () => {
+  afterEach(async () => {
     // Cleanup test collections
     if (testWarehouse) {
       await Warehouse.findByIdAndDelete(testWarehouse._id);
@@ -33,7 +33,6 @@ describe('Phase 2: Stock Core & Concurrency Tests', () => {
       await StockMovement.collection.deleteMany({ productId: testProduct._id });
       await Batch.deleteMany({ productId: testProduct._id });
     }
-    await mongoose.disconnect();
   });
 
   beforeEach(async () => {

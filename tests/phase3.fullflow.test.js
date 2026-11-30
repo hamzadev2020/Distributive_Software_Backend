@@ -78,7 +78,6 @@ describe('Phase 3: Orders, Challans, Invoicing, Returns, Payments & Ledger Tests
       await Return.deleteMany({ vendorId: testVendor._id });
       await CreditNote.deleteMany({ vendorId: testVendor._id });
     }
-    await mongoose.disconnect();
   });
 
   it('Flow 1: Complete Order-to-Cash Lifecycle (Order -> Allocate -> Dispatch -> Deliver -> Invoice -> Pay)', async () => {

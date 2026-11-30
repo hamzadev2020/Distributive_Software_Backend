@@ -1,30 +1,24 @@
 import dotenv from 'dotenv';
 dotenv.config();
 import mongoose from 'mongoose';
-import '../models/Product.js';
-import '../models/Warehouse.js';
-import '../models/Vendor.js';
-import { DistributionOrder } from '../models/DistributionOrder.js';
+import { Warehouse } from '../models/Warehouse.js';
+import { Product } from '../models/Product.js';
+import { Vendor } from '../models/Vendor.js';
 
-async function check() {
+async function listAll() {
   await mongoose.connect(process.env.MongoUri);
-  const o = await DistributionOrder.findOne({ orderNumber: "DO-2026-11-0018" }).populate("items.productId").populate("warehouseId");
-  console.log("Order 18:", {
-    orderNumber: o?.orderNumber,
-    warehouse: o?.warehouseId?.name,
-    warehouseId: o?.warehouseId?._id,
-    items: o?.items?.map(i => ({
-      product: i.productId?.name,
-      productId: i.productId?._id,
-      quantity: i.quantity
-    }))
-  });
+  console.log("=== WAREHOUSES ===");
+  const whs = await Warehouse.find();
+  console.log(whs.map(w => ({ id: w._id, name: w.name, code: w.code })));
 
-  const orders = await DistributionOrder.find().populate("items.productId").populate("warehouseId");
-  orders.forEach(ord => {
-    console.log(`Order ${ord.orderNumber}: WH=${ord.warehouseId?.name} Items:`, ord.items.map(i => `${i.productId?.name} (${i.quantity})`));
-  });
+  console.log("=== PRODUCTS ===");
+  const prods = await Product.find();
+  console.log(prods.map(p => ({ id: p._id, name: p.name, sku: p.sku })));
+
+  console.log("=== CUSTOMERS ===");
+  const vends = await Vendor.find();
+  console.log(vends.map(v => ({ id: v._id, name: v.name, code: v.code })));
 
   process.exit(0);
 }
-check();
+listAll();

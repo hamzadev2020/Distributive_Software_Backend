@@ -198,4 +198,12 @@ describe('Phase 4: REST API, Security, RBAC & Reports Integration Tests', () => 
     expect(res.body.data.todayOrdersCount).toBeDefined();
     expect(res.body.data.financial).toBeDefined();
   });
+
+  afterAll(async () => {
+    if (adminUser) await User.findByIdAndDelete(adminUser._id);
+    if (whUser) await User.findByIdAndDelete(whUser._id);
+    if (testWarehouse) await Warehouse.findByIdAndDelete(testWarehouse._id);
+    if (testProduct) await Product.findByIdAndDelete(testProduct._id);
+    if (testVendor) await Vendor.findByIdAndDelete(testVendor._id);
+  });
 });
