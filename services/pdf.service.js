@@ -112,15 +112,19 @@ export class PdfService {
     doc.text('Total:', totalsBoxX, totalsY + 36, { width: 110, align: 'right' });
     doc.text(formatPaisa(invoice.grandTotalPaisa), totalsBoxX + 115, totalsY + 36, { width: 105, align: 'right' });
 
-    if (invoice.paidPaisa > 0) {
-      doc.font('Helvetica').fontSize(9).fillColor('#059669');
-      doc.text('Amount Paid:', totalsBoxX, totalsY + 54, { width: 110, align: 'right' });
-      doc.text(formatPaisa(invoice.paidPaisa), totalsBoxX + 115, totalsY + 54, { width: 105, align: 'right' });
+    // Always show Amount Paid and Balance Due on every invoice (New or Existing)
+    const paidAmount = invoice.paidPaisa || 0;
+    const balanceDue = (invoice.outstandingPaisa !== undefined && invoice.outstandingPaisa !== null)
+      ? invoice.outstandingPaisa
+      : Math.max(0, (invoice.grandTotalPaisa || 0) - paidAmount);
 
-      doc.font('Helvetica-Bold').fontSize(9).fillColor('#dc2626');
-      doc.text('Balance Due:', totalsBoxX, totalsY + 68, { width: 110, align: 'right' });
-      doc.text(formatPaisa(invoice.outstandingPaisa), totalsBoxX + 115, totalsY + 68, { width: 105, align: 'right' });
-    }
+    doc.font('Helvetica').fontSize(9).fillColor('#059669');
+    doc.text('Amount Paid:', totalsBoxX, totalsY + 54, { width: 110, align: 'right' });
+    doc.text(formatPaisa(paidAmount), totalsBoxX + 115, totalsY + 54, { width: 105, align: 'right' });
+
+    doc.font('Helvetica-Bold').fontSize(10).fillColor('#dc2626');
+    doc.text('Balance Due:', totalsBoxX, totalsY + 68, { width: 110, align: 'right' });
+    doc.text(formatPaisa(balanceDue), totalsBoxX + 115, totalsY + 68, { width: 105, align: 'right' });
 
     // 6. Warranty & Signature Footer
     const footerY = 670;
