@@ -135,16 +135,11 @@ router.put('/:id', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROLES.ADMIN, ROLE
   }
 });
 
-// Delete draft/cancelled order
+// Delete order safely (releases reserved stock / reverts challan & invoice)
 router.delete('/:id', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROLES.ADMIN, ROLES.WAREHOUSE_STAFF), async (req, res, next) => {
   try {
-    const order = await DistributionOrder.findById(req.params.id);
-    if (!order) return res.status(404).json({ success: false, error: { message: 'Order not found' } });
-    if (order.status !== 'DRAFT' && order.status !== 'CANCELLED') {
-      return res.status(400).json({ success: false, error: { message: 'Only DRAFT or CANCELLED orders can be deleted' } });
-    }
-    await DistributionOrder.findByIdAndDelete(req.params.id);
-    res.json({ success: true, message: 'Order deleted successfully' });
+    await OrderService.deleteOrder(req.params.id, { actorId: req.user._id });
+    res.json({ success: true, message: 'Order deleted and stock/documents restored successfully' });
   } catch (err) {
     next(err);
   }

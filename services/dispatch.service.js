@@ -5,9 +5,12 @@ import { Invoice } from '../models/Invoice.js';
 import { Product } from '../models/Product.js';
 import { Batch } from '../models/Batch.js';
 import { Vendor } from '../models/Vendor.js';
+import { StockBalance } from '../models/StockBalance.js';
+import { StockMovement } from '../models/StockMovement.js';
+import { LedgerEntry } from '../models/LedgerEntry.js';
 import { StockService } from './stock.service.js';
 import { CounterService } from './counter.service.js';
-import { ORDER_STATUS, DOCUMENT_STATUS, PAYMENT_STATUS, SOURCE_DOC_TYPES } from '../config/constants.js';
+import { ORDER_STATUS, DOCUMENT_STATUS, PAYMENT_STATUS, SOURCE_DOC_TYPES, STOCK_MOVEMENT_TYPES } from '../config/constants.js';
 import { ValidationError, NotFoundError, StateTransitionError } from '../utils/errors.js';
 
 export class DispatchService {
@@ -227,44 +230,77 @@ export class DispatchService {
 
   /**
    * Delete / Cancel Delivery Challan
-   * Restores stock from inTransit back to warehouse onHand, reverts order status, removes draft invoice if unissued
+   * Restores stock from inTransit back to warehouse onHand (+ reserved for re-dispatch),
+   * reverts order status to ALLOCATED, and cleans linked draft/unpaid invoice.
    */
   static async deleteChallan(challanId, { session = null } = {}) {
     const challan = await DeliveryChallan.findById(challanId).session(session);
     if (!challan) throw new NotFoundError('DeliveryChallan', challanId);
 
-    // If challan was DISPATCHED (not yet delivered), return stock from inTransit back to onHand
-    if (challan.status === 'DISPATCHED') {
-      for (const item of challan.items) {
-        const remainingInTransit = (item.dispatchedQty || 0) - (item.deliveredQty || 0);
-        if (remainingInTransit > 0) {
-          await StockService.receiveStock({
-            productId: item.productId,
-            warehouseId: challan.warehouseId,
-            batchId: item.batchId,
-            quantity: remainingInTransit,
-            reason: `Challan ${challan.challanNumber} cancellation return`,
-            session
-          });
-        }
+    // Block deletion only if linked invoice is already ISSUED and has payments applied
+    const linkedInvoice = await Invoice.findOne({ deliveryChallanId: challan._id }).session(session);
+    if (linkedInvoice && linkedInvoice.documentStatus === DOCUMENT_STATUS.ISSUED && linkedInvoice.paidPaisa > 0) {
+      throw new ValidationError(
+        `Cannot delete challan ${challan.challanNumber}: linked invoice ${linkedInvoice.invoiceNumber} already has payments recorded. Delete the payment/invoice first.`
+      );
+    }
+
+    const linkedOrder = challan.distributionOrderId
+      ? await DistributionOrder.findById(challan.distributionOrderId).session(session)
+      : null;
+
+    for (const item of challan.items) {
+      const dispatchedQty = item.dispatchedQty || 0;
+      const deliveredQty = item.deliveredQty || 0;
+      const remainingInTransit = Math.max(0, dispatchedQty - deliveredQty);
+      const restoreTotal = dispatchedQty;
+
+      if (restoreTotal > 0) {
+        await StockService.ensureBalanceRecord(item.productId, challan.warehouseId, item.batchId, session);
+        await StockBalance.findOneAndUpdate(
+          { productId: item.productId, warehouseId: challan.warehouseId, batchId: item.batchId || null },
+          {
+            $inc: {
+              onHand: restoreTotal,
+              reserved: linkedOrder ? restoreTotal : 0,
+              inTransit: -remainingInTransit
+            }
+          },
+          { session }
+        );
+
+        const movement = new StockMovement({
+          type: STOCK_MOVEMENT_TYPES.ADJUSTMENT,
+          productId: item.productId,
+          warehouseId: challan.warehouseId,
+          batchId: item.batchId || null,
+          quantityOnHand: restoreTotal,
+          quantityReserved: linkedOrder ? restoreTotal : 0,
+          quantityInTransit: -remainingInTransit,
+          quantityQuarantined: 0,
+          sourceDocumentType: SOURCE_DOC_TYPES.DELIVERY_CHALLAN,
+          sourceDocumentId: challan._id,
+          reason: `Challan ${challan.challanNumber} deleted & stock restored`
+        });
+        await movement.save({ session });
       }
     }
 
-    // Revert distribution order status if linked
-    if (challan.distributionOrderId) {
-      const order = await DistributionOrder.findById(challan.distributionOrderId).session(session);
-      if (order) {
-        for (const item of order.items) {
-          item.dispatchedQty = 0;
-          item.deliveredQty = 0;
-        }
-        order.status = ORDER_STATUS.ALLOCATED;
-        await order.save({ session });
+    // Revert distribution order status back to ALLOCATED so user can re-dispatch or delete order
+    if (linkedOrder) {
+      for (const item of linkedOrder.items) {
+        item.dispatchedQty = 0;
+        item.deliveredQty = 0;
       }
+      linkedOrder.status = ORDER_STATUS.ALLOCATED;
+      await linkedOrder.save({ session });
     }
 
-    // Delete associated draft invoice if not yet issued
-    await Invoice.deleteMany({ deliveryChallanId: challan._id, documentStatus: 'DRAFT' }).session(session);
+    // Clean linked invoice (draft or unpaid issued)
+    if (linkedInvoice) {
+      await LedgerEntry.collection.deleteMany({ sourceDocumentId: linkedInvoice._id });
+      await Invoice.findByIdAndDelete(linkedInvoice._id).session(session);
+    }
 
     await DeliveryChallan.findByIdAndDelete(challanId).session(session);
     return { success: true };

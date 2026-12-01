@@ -2,9 +2,16 @@ import mongoose from 'mongoose';
 import { DistributionOrder } from '../models/DistributionOrder.js';
 import { Product } from '../models/Product.js';
 import { PriceList } from '../models/PriceList.js';
+import { DeliveryChallan } from '../models/DeliveryChallan.js';
+import { Invoice } from '../models/Invoice.js';
+import { Payment } from '../models/Payment.js';
+import { PaymentAllocation } from '../models/PaymentAllocation.js';
+import { LedgerEntry } from '../models/LedgerEntry.js';
+import { StockBalance } from '../models/StockBalance.js';
+import { StockMovement } from '../models/StockMovement.js';
 import { StockService } from './stock.service.js';
 import { CounterService } from './counter.service.js';
-import { ORDER_STATUS, SOURCE_DOC_TYPES } from '../config/constants.js';
+import { ORDER_STATUS, SOURCE_DOC_TYPES, STOCK_MOVEMENT_TYPES } from '../config/constants.js';
 import { ValidationError, NotFoundError, StateTransitionError } from '../utils/errors.js';
 import { calculateLineNet, calculateTax } from '../utils/money.js';
 
@@ -211,5 +218,86 @@ export class OrderService {
     order.cancellationReason = reason;
     await order.save({ session });
     return order;
+  }
+
+  /**
+   * Delete Distribution Order safely from ANY status
+   * Releases reserved stock, restores dispatched/inTransit stock, removes linked challans & invoices.
+   */
+  static async deleteOrder(orderId, { actorId = null, session = null } = {}) {
+    const order = await DistributionOrder.findById(orderId).session(session);
+    if (!order) throw new NotFoundError('DistributionOrder', orderId);
+
+    // 1. Clean linked Invoices & rollback any payment allocations onto Payment unallocatedPaisa
+    const linkedInvoices = await Invoice.find({ distributionOrderId: order._id }).session(session);
+    for (const inv of linkedInvoices) {
+      const allocs = await PaymentAllocation.find({ invoiceId: inv._id }).session(session);
+      for (const alloc of allocs) {
+        const pay = await Payment.findById(alloc.paymentId).session(session);
+        if (pay) {
+          pay.allocatedPaisa = Math.max(0, (pay.allocatedPaisa || 0) - alloc.amountPaisa);
+          pay.unallocatedPaisa = (pay.unallocatedPaisa || 0) + alloc.amountPaisa;
+          await pay.save({ session });
+        }
+      }
+      await PaymentAllocation.deleteMany({ invoiceId: inv._id }).session(session);
+      await LedgerEntry.collection.deleteMany({ sourceDocumentId: inv._id });
+      await Invoice.findByIdAndDelete(inv._id).session(session);
+    }
+
+    // 2. Clean linked Delivery Challans & restore dispatched/inTransit stock to warehouse onHand
+    const linkedChallans = await DeliveryChallan.find({ distributionOrderId: order._id }).session(session);
+    for (const ch of linkedChallans) {
+      for (const chItem of ch.items || []) {
+        const dispatchedQty = chItem.dispatchedQty || 0;
+        const deliveredQty = chItem.deliveredQty || 0;
+        const remainingInTransit = Math.max(0, dispatchedQty - deliveredQty);
+        if (dispatchedQty > 0) {
+          await StockService.ensureBalanceRecord(chItem.productId, ch.warehouseId, chItem.batchId, session);
+          await StockBalance.findOneAndUpdate(
+            { productId: chItem.productId, warehouseId: ch.warehouseId, batchId: chItem.batchId || null },
+            { $inc: { onHand: dispatchedQty, inTransit: -remainingInTransit } },
+            { session }
+          );
+          const mv = new StockMovement({
+            type: STOCK_MOVEMENT_TYPES.ADJUSTMENT,
+            productId: chItem.productId,
+            warehouseId: ch.warehouseId,
+            batchId: chItem.batchId || null,
+            quantityOnHand: dispatchedQty,
+            quantityReserved: 0,
+            quantityInTransit: -remainingInTransit,
+            quantityQuarantined: 0,
+            sourceDocumentType: SOURCE_DOC_TYPES.DISTRIBUTION_ORDER,
+            sourceDocumentId: order._id,
+            actorId,
+            reason: `Order ${order.orderNumber} deleted (challan ${ch.challanNumber} reverted)`
+          });
+          await mv.save({ session });
+        }
+      }
+      await DeliveryChallan.findByIdAndDelete(ch._id).session(session);
+    }
+
+    // 3. Release any remaining un-dispatched stock reservations (e.g. ALLOCATED status)
+    for (const item of order.items || []) {
+      const unDispatchedReserved = Math.max(0, (item.allocatedQty || 0) - (item.dispatchedQty || 0));
+      if (unDispatchedReserved > 0) {
+        await StockService.releaseReservation({
+          productId: item.productId,
+          warehouseId: order.warehouseId,
+          batchId: item.batchId,
+          quantity: unDispatchedReserved,
+          sourceDocumentType: SOURCE_DOC_TYPES.DISTRIBUTION_ORDER,
+          sourceDocumentId: order._id,
+          actorId,
+          reason: `Deletion release for ${order.orderNumber}`,
+          session
+        });
+      }
+    }
+
+    await DistributionOrder.findByIdAndDelete(orderId).session(session);
+    return { success: true };
   }
 }

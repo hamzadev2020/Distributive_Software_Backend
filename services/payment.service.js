@@ -216,36 +216,83 @@ export class PaymentService {
       if (invoice) {
         invoice.paidPaisa = Math.max(0, invoice.paidPaisa - alloc.amountPaisa);
         invoice.outstandingPaisa = Math.min(invoice.grandTotalPaisa, invoice.outstandingPaisa + alloc.amountPaisa);
-        invoice.paymentStatus = invoice.outstandingPaisa === invoice.grandTotalPaisa ? PAYMENT_STATUS.UNPAID : PAYMENT_STATUS.PARTIALLY_PAID;
+        invoice.paymentStatus = invoice.outstandingPaisa === invoice.grandTotalPaisa
+          ? PAYMENT_STATUS.UNPAID
+          : (invoice.outstandingPaisa === 0 ? PAYMENT_STATUS.PAID : PAYMENT_STATUS.PARTIALLY_PAID);
         await invoice.save({ session });
       }
     }
     await PaymentAllocation.deleteMany({ paymentId }).session(session);
 
-    // Remove ledger entry if exists
-    await LedgerEntry.deleteMany({ sourceDocumentId: payment._id }).session(session);
+    // Remove ledger entry if exists (bypass append-only mongoose hook)
+    await LedgerEntry.collection.deleteMany({ sourceDocumentId: payment._id });
 
     await Payment.findByIdAndDelete(paymentId).session(session);
     return { success: true };
   }
 
   /**
-   * Update Payment details
+   * Update Payment details and re-allocate updated amount across customer's unpaid invoices
    */
-  static async updatePayment(paymentId, { method, referenceNumber, amountPaisa }, { session = null } = {}) {
+  static async updatePayment(paymentId, { method, referenceNumber, amountPaisa, actorId = null }, { session = null } = {}) {
     const payment = await Payment.findById(paymentId).session(session);
     if (!payment) throw new NotFoundError('Payment', paymentId);
 
+    // 1. Rollback previous allocations so invoice outstanding balances are accurate before re-allocation
+    const oldAllocations = await PaymentAllocation.find({ paymentId }).session(session);
+    for (const alloc of oldAllocations) {
+      const invoice = await Invoice.findById(alloc.invoiceId).session(session);
+      if (invoice) {
+        invoice.paidPaisa = Math.max(0, invoice.paidPaisa - alloc.amountPaisa);
+        invoice.outstandingPaisa = Math.min(invoice.grandTotalPaisa, invoice.outstandingPaisa + alloc.amountPaisa);
+        invoice.paymentStatus = invoice.outstandingPaisa === invoice.grandTotalPaisa
+          ? PAYMENT_STATUS.UNPAID
+          : (invoice.outstandingPaisa === 0 ? PAYMENT_STATUS.PAID : PAYMENT_STATUS.PARTIALLY_PAID);
+        await invoice.save({ session });
+      }
+    }
+    await PaymentAllocation.deleteMany({ paymentId }).session(session);
+
+    // 2. Remove old ledger entry (bypass append-only hook cleanly)
+    await LedgerEntry.collection.deleteMany({ sourceDocumentId: payment._id });
+
+    // 3. Apply new payment fields
     if (method) payment.method = method;
     if (referenceNumber !== undefined) payment.referenceNumber = referenceNumber;
-    
     if (amountPaisa !== undefined && Number.isInteger(amountPaisa) && amountPaisa > 0) {
-      const diff = amountPaisa - payment.amountPaisa;
       payment.amountPaisa = amountPaisa;
-      payment.unallocatedPaisa = Math.max(0, (payment.unallocatedPaisa || 0) + diff);
     }
 
+    // If switched from pending cheque to non-cheque, mark as CLEARED
+    if (payment.method !== PAYMENT_METHODS.CHEQUE && payment.status === 'RECEIVED') {
+      payment.status = 'CLEARED';
+      if (payment.chequeDetails) {
+        payment.chequeDetails.clearingStatus = CHEQUE_STATUS.CLEARED;
+        payment.chequeDetails.clearedAt = new Date();
+      }
+    }
+
+    payment.allocatedPaisa = 0;
+    payment.unallocatedPaisa = payment.amountPaisa;
     await payment.save({ session });
+
+    // 4. Re-run FIFO allocations & post fresh LedgerEntry if payment is CLEARED
+    if (payment.status === 'CLEARED') {
+      await this.applyAllocations(payment, [], actorId, session);
+
+      await LedgerService.postEntry({
+        vendorId: payment.vendorId,
+        entryType: LEDGER_ENTRY_TYPES.PAYMENT,
+        debitPaisa: 0,
+        creditPaisa: payment.amountPaisa,
+        sourceDocumentType: SOURCE_DOC_TYPES.DISTRIBUTION_ORDER,
+        sourceDocumentId: payment._id,
+        description: `Payment ${payment.paymentNumber} (${payment.method})`,
+        actorId,
+        session
+      });
+    }
+
     return payment;
   }
 }

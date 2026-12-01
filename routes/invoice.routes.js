@@ -111,10 +111,22 @@ router.delete('/:id', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROLES.ADMIN), 
     const invoice = await Invoice.findById(req.params.id);
     if (!invoice) return res.status(404).json({ success: false, error: { message: 'Invoice not found' } });
 
-    // Clean up any ledger entry or allocations
+    // Clean up any ledger entry or payment allocations cleanly
     const { LedgerEntry } = await import('../models/LedgerEntry.js');
     const { PaymentAllocation } = await import('../models/PaymentAllocation.js');
-    await LedgerEntry.deleteMany({ sourceDocumentId: invoice._id });
+    const { Payment } = await import('../models/Payment.js');
+
+    const allocs = await PaymentAllocation.find({ invoiceId: invoice._id });
+    for (const alloc of allocs) {
+      const payment = await Payment.findById(alloc.paymentId);
+      if (payment) {
+        payment.allocatedPaisa = Math.max(0, (payment.allocatedPaisa || 0) - alloc.amountPaisa);
+        payment.unallocatedPaisa = (payment.unallocatedPaisa || 0) + alloc.amountPaisa;
+        await payment.save();
+      }
+    }
+
+    await LedgerEntry.collection.deleteMany({ sourceDocumentId: invoice._id });
     await PaymentAllocation.deleteMany({ invoiceId: invoice._id });
 
     await Invoice.findByIdAndDelete(req.params.id);

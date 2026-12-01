@@ -108,21 +108,24 @@ router.put('/:id', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROLES.ADMIN), asy
   }
 });
 
-// Soft delete warehouse (only if unreferenced by stock movements)
+// Soft delete warehouse (allowed if no active stock remains)
 router.delete('/:id', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROLES.ADMIN), async (req, res, next) => {
   try {
     const warehouse = await Warehouse.findById(req.params.id);
-    if (!warehouse) {
+    if (!warehouse || warehouse.deletedAt) {
       return res.status(404).json({ success: false, error: { message: 'Warehouse not found' } });
     }
 
-    const movementCount = await StockMovement.countDocuments({ warehouseId: warehouse._id });
-    if (movementCount > 0) {
+    const activeBalances = await StockBalance.find({
+      warehouseId: warehouse._id,
+      $or: [{ onHand: { $gt: 0 } }, { reserved: { $gt: 0 } }, { inTransit: { $gt: 0 } }]
+    });
+    if (activeBalances.length > 0) {
       return res.status(400).json({
         success: false,
         error: {
           code: 'REFERENCED_ENTITY',
-          message: 'Cannot delete warehouse because historical stock movements reference it. Deactivate instead.'
+          message: 'Cannot delete warehouse because it still holds active stock. Clear stock in "Stock & Batches" first.'
         }
       });
     }
@@ -131,7 +134,7 @@ router.delete('/:id', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROLES.ADMIN), 
     warehouse.isActive = false;
     await warehouse.save();
 
-    res.json({ success: true, message: 'Warehouse soft-deleted successfully' });
+    res.json({ success: true, message: 'Warehouse deleted successfully' });
   } catch (err) {
     next(err);
   }

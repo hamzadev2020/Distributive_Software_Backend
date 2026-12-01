@@ -76,9 +76,23 @@ export class PdfService {
     doc.font('Helvetica').fontSize(8.5).fillColor('#1e293b');
 
     for (const item of invoice.items || []) {
-      const rowHeight = 20;
+      const hasDisc = (item.discountPercent > 0) || (item.discountFlatPaisa > 0);
+      const rowHeight = hasDisc ? 28 : 20;
       doc.text(String(item.quantity), startX + 10, y + 5, { width: 35, align: 'center' });
       doc.text(item.productName || 'Product', startX + 55, y + 5, { width: 190, align: 'left' });
+      if (hasDisc) {
+        const discParts = [];
+        if (item.discountPercent > 0) {
+          const pct = item.discountPercent > 100 ? item.discountPercent / 100 : item.discountPercent;
+          discParts.push(`${pct}% off`);
+        }
+        if (item.discountFlatPaisa > 0) {
+          discParts.push(`-${formatPaisa(item.discountFlatPaisa)} flat`);
+        }
+        doc.font('Helvetica').fontSize(7).fillColor('#059669')
+          .text(`Discount: ${discParts.join(', ')}`, startX + 55, y + 16, { width: 190, align: 'left' });
+        doc.font('Helvetica').fontSize(8.5).fillColor('#1e293b');
+      }
       doc.text(item.batchNumber || '—', startX + 250, y + 5, { width: 85, align: 'center' });
       
       const tpFormatted = ((item.unitPricePaisa || 0) / 100).toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });

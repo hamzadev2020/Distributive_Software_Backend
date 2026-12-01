@@ -93,7 +93,8 @@ router.put('/:id', requireAuth, requireRole(ROLES.SUPER_ADMIN, ROLES.ADMIN, ROLE
     const payment = await PaymentService.updatePayment(req.params.id, {
       method,
       referenceNumber,
-      amountPaisa: amountPaisa ? Math.round(Number(amountPaisa)) : undefined
+      amountPaisa: amountPaisa ? Math.round(Number(amountPaisa)) : undefined,
+      actorId: req.user._id
     });
     res.json({ success: true, data: payment });
   } catch (err) {
